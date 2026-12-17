@@ -247,3 +247,30 @@ def test_ambiguous_inspection_alias_rates_each_entity_and_flags_it(tmp_path):
     assert "验货简称未匹配" not in {v.kind for v in data.validation}
     note = [v for v in data.validation if v.kind == "验货简称对应多个主体"]
     assert len(note) == 1 and note[0].detail.count("云晴云佑") == 2   # 两家都点名
+
+
+def test_renamed_supplier_uses_confirmed_agreement_and_flags_it(tmp_path):
+    """真实数据（2026-11）：政和县安悦工贸有限公司 在协议表里查不到（表里写的是 政和县安悦竹业有限公司），
+    旧逻辑按「未匹配协议」×1.0。用户确认两家是同一家 → 按 V3 算，并在校验页写明是按别名对上的。"""
+    import pytest
+    from engine import loaders
+    gongmao = "政和县安悦工贸有限公司"
+    fba = make_fba_file(tmp_path / "fba.xlsx",
+                        [("A1", "SKU001", 2, "DEFECTIVE(存在瑕疵)", "2026-07-05", "")])
+    dlm = make_dlm_file(tmp_path / "dlm.xlsx", [("SKU001", gongmao, "", 100, 2)])
+    inbound = make_inbound_file(tmp_path / "inb.xlsx", [("2026-07-10", gongmao, "SKU001", 10, 70.0)])
+    insp = make_inspection_summary_file(tmp_path / "insp.xlsx", [("政和安悦", {7: (4, 2)})])
+    agree = make_agreements_csv(tmp_path / "agree.csv", [("政和县安悦竹业有限公司", "是", "V3版")])
+    ref = ReferenceData(loaders.load_inspection(insp), loaders.load_agreements(agree))
+
+    data = pipeline.build_report_data(
+        "2026-07", loaders.load_fba(fba), [], loaders.load_dlm(dlm),
+        loaders.load_inbound(inbound), ref, fbm_uploaded=False)
+
+    (s,) = data.suppliers + data.low200
+    assert s.supplier == gongmao and s.agreement == "V3版"
+    assert s.pass_rate == pytest.approx(0.5)
+    assert s.coefficient == 1.2              # V3：合格率低于 80% → ×120%（旧逻辑是按未匹配 ×1.0）
+    assert s.undertaken == 168               # 140.00 × 1.2
+    kinds = {v.kind for v in data.validation}
+    assert "协议按别名匹配" in kinds and "供应商未匹配协议" not in kinds

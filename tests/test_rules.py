@@ -155,6 +155,17 @@ def test_agreement_label_variants():
     assert rules.agreement_label(ags, "戊") == "未匹配协议"
 
 
+def test_agreement_alias_for_renamed_supplier():
+    """用户确认（2026-12-17）：报告里的 政和县安悦工贸有限公司 与协议表里的 政和县安悦竹业有限公司
+    是同一家。自己名字查不到协议时按别名查；协议表将来有了它自己那一行，则以那行为准。"""
+    ags = [m.AgreementInfo("政和县安悦竹业有限公司", True, "V3版")]
+    assert rules.agreement_label(ags, "政和县安悦工贸有限公司") == "V3版"
+    assert rules.agreement_label(ags, "政和县安悦竹业有限公司") == "V3版"    # 原名照常
+    own = ags + [m.AgreementInfo("政和县安悦工贸有限公司", True, "V4版")]
+    assert rules.agreement_label(own, "政和县安悦工贸有限公司") == "V4版"    # 自己那行优先
+    assert rules.agreement_label(ags, "别的公司") == "未匹配协议"
+
+
 # ---- 3.3/3.4 取价、分摊、金额 ----
 
 def _inb(date, sup, sku, qty, price):

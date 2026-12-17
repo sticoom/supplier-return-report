@@ -153,11 +153,24 @@ def resolve_supplier_aliases(batches: list[InspectionBatch], full_names, prefer_
     return out, pending, grouped
 
 
+# 同一家供应商在报告里和协议表里名字不同：{报告里的名字: 协议表里的名字}。
+# 只收经用户逐条确认过的（自动模糊匹配危险：云晴两家名字很像但协议版本不同）。
+AGREEMENT_ALIASES = {
+    "政和县安悦工贸有限公司": "政和县安悦竹业有限公司",   # 用户确认 2026-12-17：同一家
+}
+
+
 def lookup_agreement(agreements, supplier: str) -> AgreementInfo | None:
+    """先按本名查协议表；查不到再看 AGREEMENT_ALIASES（协议表将来有了它自己那一行，以那行为准）。"""
     s = supplier.strip()
     for a in agreements:
         if a.supplier.strip() == s:
             return a
+    alias = AGREEMENT_ALIASES.get(s, "")
+    if alias:
+        for a in agreements:
+            if a.supplier.strip() == alias:
+                return a
     return None
 
 

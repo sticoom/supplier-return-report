@@ -170,6 +170,11 @@ def build_report_data(report_month, fba_rows, fbm_rows, dlm_rows, inbound_rows,
             validation.append(ValidationItem("供应商未匹配协议", f"{sup} 不在协议签订记录中"))
         elif label == "是(版本未知)":
             validation.append(ValidationItem("版本异常", f"{sup} 协议版本列为空或脏数据"))
+        info = rules.lookup_agreement(ref.agreements, sup)
+        if info is not None and info.supplier != sup:       # 靠别名对上的 → 写明按谁的协议算的
+            validation.append(ValidationItem(
+                "协议按别名匹配",
+                f"{sup} 不在协议签订记录中，已按 {info.supplier} 的协议（{label}）计算——两家为同一供应商"))
         version = label if label in rules.KNOWN_VERSIONS else ""
         pass_rate = rules.batch_pass_rate(ref.inspections, sup, report_month)
         coef = rules.coefficient(version, pass_rate)

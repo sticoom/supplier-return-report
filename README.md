@@ -59,7 +59,8 @@
   - 复合简称（「纳冠（川涌）」「优乐佳/平炜」）按括号/斜杠拆段，各段各找各的；简称省掉行政区划字也能对上（「政和安悦」→「政和县安悦工贸有限公司」）
   - 每层都对应多家（「云晴」同时像东莞/深圳两家）→ 不丢数据，各家按同一合格率、各自的协议版本计算，并在「数据校验」列「验货简称对应多个主体」请人工复核
   - 汇总页底部的「总计」行不是供应商，读取时跳过（2026-12 修复：此前被算到表中最后一家头上）
-- 本月无验货 → 系数 0，备注「本月无验货」
+- **同一家在报告里和协议表里名字不同**（如 政和县安悦工贸有限公司 ↔ 协议表里的 政和县安悦竹业有限公司）：只按用户逐条确认过的别名对上（`rules.AGREEMENT_ALIASES`），并在「数据校验」写「协议按别名匹配」。不做自动模糊匹配，因为名字相像的两家可能签的版本不同（东莞云晴 V4 / 深圳云晴 V3）
+- 本月无验货 → 系数 0，备注「本月无验货」（未签 / V2 也一样）
 - 应承担金额 = round(应扣金额 × 考核系数)
 
 ### 6. 低于 200 与季度累计（月度累加）
@@ -112,7 +113,7 @@ engine/   loaders.py 输入解析 / rules.py 纯函数规则 / report.py 版式�
           pipeline.py 编排+SQLite+PDF+CLI / models.py 契约数据类
 web/      main.py FastAPI + static/index.html 单页
 deploy/   service.py 部署产物（systemd unit / 探活）
-tests/    74 个测试：合成 fixture 单测 + 合成数据 CLI 全量 E2E + 真实数据集成（-m integration）
+tests/    76 个测试：合成 fixture 单测 + 合成数据 CLI 全量 E2E + 真实数据集成（-m integration）
 data/     运行时目录（gitignore）：uploads/ reports/ pdfs/ reference/ app.db
 ```
 
