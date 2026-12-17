@@ -184,6 +184,12 @@ def _load_inspection_summary(path) -> list[InspectionBatch]:
 
         for i in range(hdr_i + 1, len(df)):
             sup = _norm(df.iloc[i, name_col])
+            if not sup and any(_norm(v) for v in df.iloc[i, :name_col]):
+                # 「总计」行：供应商名称留空、左侧序号列写着「总计」——不是供应商，
+                # 不能算到上一家头上（2026-11 事故：末尾供应商的批数被整列覆盖成全公司合计）
+                _flush()
+                cur_sup, pending = "", {}
+                continue
             if sup and sup != cur_sup:
                 _flush()
                 cur_sup, pending = sup, {}
@@ -209,9 +215,6 @@ def load_agreements(path) -> list[AgreementInfo]:
     out: list[AgreementInfo] = []
     # 表头不一定是第 1 行（wiki 导出版第 3 行才是 表序/代码/名称…）→ 扫描定位
     for rec in _rows_with_header_scan(path, must_have=("供应商名称", "质量协议")):
-        sup = _norm(rec.get("供应商名称"))
-        if not sup:
-            continue
         # 版本列的表头是空的（紧跟「质量协议」列）→ 取值在 KNOWN_VERSIONS 里的那列
         version = _norm(rec.get("质量协议版本"))
         if not version:
@@ -219,9 +222,18 @@ def load_agreements(path) -> list[AgreementInfo]:
                 if str(k).startswith("Unnamed:") and _norm(v) in KNOWN_VERSIONS:
                     version = _norm(v)
                     break
-        out.append(AgreementInfo(sup, _norm(rec.get("质量协议")) == "是",
-                                 version if version in KNOWN_VERSIONS else ""))
+        signed = _norm(rec.get("质量协议")) == "是"
+        # 一格里用换行写着多个名字（同一协议覆盖的两个抬头）→ 拆开，一家一条
+        for sup in _supplier_names(rec.get("供应商名称")):
+            out.append(AgreementInfo(sup, signed,
+                                     version if version in KNOWN_VERSIONS else ""))
     return out
+
+
+def _supplier_names(v) -> list[str]:
+    """「供应商名称」一格内的一个或多个名字（换行分隔），逐个 strip 后返回。"""
+    return [s for s in (p.strip() for p in re.split(r"[\r\n]+", _norm(v).replace("_x000D_", "")))
+            if s]
 
 
 def _rows_with_header_scan(path, must_have, sheet=0, max_scan=10) -> list[dict]:
@@ -252,10 +264,9 @@ def _load_agreements_csv(path) -> list[AgreementInfo]:
 
     out = []
     for row in records[1:]:
-        sup = cell(row, name_i)
-        if not sup:
-            continue
         version = cell(row, version_i)
-        out.append(AgreementInfo(sup, cell(row, signed_i) == "是",
-                                 version if version in KNOWN_VERSIONS else ""))
+        signed = cell(row, signed_i) == "是"
+        for sup in _supplier_names(cell(row, name_i)):   # 一格多名同样拆开
+            out.append(AgreementInfo(sup, signed,
+                                     version if version in KNOWN_VERSIONS else ""))
     return out

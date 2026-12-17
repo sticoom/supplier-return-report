@@ -113,13 +113,18 @@ def build_report_data(report_month, fba_rows, fbm_rows, dlm_rows, inbound_rows,
                      for p in str(s).split(";") if p.strip()}
     inbound_suppliers = {r.supplier.strip() for r in inbound_rows if r.supplier.strip()}
     full_names = ({a.supplier for a in ref.agreements} | dlm_suppliers | inbound_suppliers)
-    batches, unresolved = rules.resolve_supplier_aliases(
+    batches, unresolved, grouped = rules.resolve_supplier_aliases(
         ref.inspections, full_names,
         [inbound_suppliers, dlm_suppliers, {a.supplier for a in ref.agreements}])
     if unresolved:
         validation.append(ValidationItem(
             "验货简称未匹配",
             "验货数据中这些供应商简称无法唯一映射为全名：" + "、".join(sorted(set(unresolved)))))
+    for short, names in sorted(grouped.items()):
+        validation.append(ValidationItem(
+            "验货简称对应多个主体",
+            f"验货简称「{short}」同时对应：" + "、".join(names)
+            + "——验货记录分不出是哪一家，已按同一合格率套用到每家，请复核"))
     ref = ReferenceData(batches, ref.agreements)
 
     for sku in sorted(pivot):

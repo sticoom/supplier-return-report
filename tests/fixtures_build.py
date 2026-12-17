@@ -74,6 +74,37 @@ def make_inspection_file(path, data_rows):
                  sheet_name="26年验货原始数据")
 
 
+def make_inspection_summary_file(path, suppliers, year=2026, total=None, target=0.96):
+    """wiki《2026年验货数据报表》「供应商」汇总页版式（只有 sheet「Sheet1」，没有明细页）：
+    标题行 + 表头（序号/供应商名称/统计项/1月..12月/总计）+ 每家 3 行（总批数/不合格批数/批次合格率）。
+    suppliers: [(简称, {月份(1-12): (总批数, 不合格批数)})]
+    total:    {月份: (总批数, 不合格批数)} → 末尾追加「总计」3 行 + 「目标」行
+              （真实文件：序号列写『总计』、供应商名称留空，2026-11 事故源）。"""
+    months = range(1, 13)
+
+    def rate(tot, fail):
+        return (tot - fail) / tot if tot else None
+
+    def block(cells, label):
+        return ([label, None, "总批数"] + [cells.get(mo, (None, None))[0] for mo in months]
+                + [sum(v[0] for v in cells.values() or []) or None],
+                [None, None, "不合格批数"] + [cells.get(mo, (None, None))[1] for mo in months]
+                + [sum(v[1] for v in cells.values() or []) or None],
+                [None, None, "批次合格率"]
+                + [rate(*cells[mo]) if cells.get(mo) else None for mo in months] + [None])
+
+    rows = [[f"{year}年供应商批次合格率统计表"],
+            ["序号", "供应商名称", "统计项"] + [f"{mo}月" for mo in months] + ["总计"]]
+    for i, (name, cells) in enumerate(suppliers, 1):
+        for r in block(cells, i):
+            rows.append(r)
+            r[1] = name if r[2] == "总批数" else None
+    if total is not None:
+        rows += block(total, "总计")
+        rows.append([None, None, "目标"] + [target] * 12 + [None])
+    return _save(path, rows, sheet_name="Sheet1")
+
+
 def make_agreements_csv(path, data_rows):
     """data_rows: (供应商名称, 质量协议, 版本)。模拟飞书导出的 [row=N] 前缀。"""
     Path(path).parent.mkdir(parents=True, exist_ok=True)

@@ -4,7 +4,7 @@ import openpyxl
 from fixtures_build import (FBA_HEADER, FBM_HEADER, _patch, make_agreements_csv,
                             make_agreements_xlsx, make_dlm_file, make_inbound_file_with_tax,
                             make_fba_file, make_fbm_file, make_inbound_file,
-                            make_inspection_file)
+                            make_inspection_file, make_inspection_summary_file)
 
 from engine import loaders
 
@@ -74,6 +74,35 @@ def test_load_inspection_strips_supplier_and_month(tmp_path):
     assert rows[0].month == "2026-03" and rows[1].result == "不合格"
 
 
+def test_load_inspection_summary_reads_counts_by_month(tmp_path):
+    """wiki「供应商」汇总页：每家 总批数/不合格批数 × 月列 → 合成带 count 的批次记录。"""
+    p = make_inspection_summary_file(
+        tmp_path / "insp.xlsx", [("铧胜", {10: (77, 12), 11: (77, 6)})])
+    rows = loaders.load_inspection(p)
+    got = {(r.month, r.result): r.count for r in rows}
+    assert got == {("2026-10", "合格"): 65, ("2026-10", "不合格"): 12,
+                   ("2026-11", "合格"): 71, ("2026-11", "不合格"): 6}
+    assert {r.supplier for r in rows} == {"铧胜"}
+
+
+def test_load_inspection_summary_ignores_grand_total_row(tmp_path):
+    """真实事故（2026-11）：汇总页末尾的「总计」行（供应商名称留空、序号列写『总计』）
+    被算到上一家供应商头上，把最后一家的批数整列覆盖成全公司合计。"""
+    p = make_inspection_summary_file(
+        tmp_path / "insp.xlsx",
+        [("铧胜", {10: (77, 12), 11: (77, 6)}), ("振博", {10: (6, 1), 11: (4, 3)})],
+        total={10: (720, 38), 11: (693, 66)})
+    rows = loaders.load_inspection(p)
+
+    def counts(sup, month):
+        return {(r.result, r.count) for r in rows if r.supplier == sup and r.month == month}
+
+    assert counts("振博", "2026-11") == {("合格", 1), ("不合格", 3)}   # 真实 4 批 3 不合格
+    assert counts("振博", "2026-10") == {("合格", 5), ("不合格", 1)}   # 不是合计 720/38
+    assert counts("铧胜", "2026-11") == {("合格", 71), ("不合格", 6)}   # 前面的供应商不受影响
+    assert not counts("总计", "2026-11")                               # 总计不当成一家供应商
+
+
 def test_load_agreements_csv_cleans_row_prefix_and_blank_version_header(tmp_path):
     p = make_agreements_csv(tmp_path / "agree.csv", [
         ("深圳市云晴云佑科技贸易有限公司", "是", "V3版"),
@@ -93,6 +122,27 @@ def test_load_agreements_xlsx_variant(tmp_path):
     p = make_agreements_xlsx(tmp_path / "agree.xlsx", [("甲公司", "是", "V4版")])
     rows = loaders.load_agreements(p)
     assert rows[0].version == "V4版"
+
+
+def test_load_agreements_splits_multi_name_cell(tmp_path):
+    """真实协议表（2026-11）：「供应商名称」一格内用换行写着两个名字
+    （江西纳冠家居用品有限公司 ⏎ 义乌市川涌日用品有限公司）→ 拆成两条协议记录，
+    每个名字都能各自按全名匹配到协议版本，而不是留下一条带换行的假供应商。"""
+    p = make_agreements_xlsx(tmp_path / "agree.xlsx", [
+        ("江西纳冠家居用品有限公司\n义乌市川涌日用品有限公司", "是", "V3版"),
+        ("东莞市千岛家居有限公司\r\n惠州市臻千岛家居有限公司", "是", "V3版")])
+    rows = loaders.load_agreements(p)
+    assert [a.supplier for a in rows] == [
+        "江西纳冠家居用品有限公司", "义乌市川涌日用品有限公司",
+        "东莞市千岛家居有限公司", "惠州市臻千岛家居有限公司"]
+    assert {a.version for a in rows} == {"V3版"} and all(a.signed for a in rows)
+
+
+def test_load_agreements_csv_splits_multi_name_cell(tmp_path):
+    """csv 版同理（带引号的换行字段）。"""
+    p = make_agreements_csv(tmp_path / "agree.csv", [("甲公司\n乙公司", "是", "V4版")])
+    rows = loaders.load_agreements(p)
+    assert [(a.supplier, a.version) for a in rows] == [("甲公司", "V4版"), ("乙公司", "V4版")]
 
 
 def test_load_inbound_prefers_tax_included_price(tmp_path):

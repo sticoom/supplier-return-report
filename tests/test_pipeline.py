@@ -2,7 +2,8 @@
 import json
 
 from fixtures_build import (make_agreements_csv, make_dlm_file, make_fba_file,
-                            make_fbm_file, make_inbound_file, make_inspection_file)
+                            make_fbm_file, make_inbound_file, make_inspection_file,
+                            make_inspection_summary_file)
 
 from engine import pipeline
 from engine.models import ReferenceData
@@ -211,3 +212,38 @@ def test_run_month_rejects_empty_fba_detail(tmp_path):
     with pytest.raises(ValueError, match="FBA"):
         pipeline.run_month("2026-07", p, fbm, dlm, inbound, ref,
                            str(tmp_path / "reports3"), store=store)
+
+
+def test_ambiguous_inspection_alias_rates_each_entity_and_flags_it(tmp_path):
+    """真实事故（2026-11）：wiki 验货简称「云晴」同时像两家公司，旧逻辑判不了就两家都不套 →
+    两家都显示「本月无验货」、系数 0（当月 96% 的合格率被丢掉）。
+    新口径：两家各按自己的协议版本套同一合格率，并在校验页写明「一个简称对多个主体」。"""
+    import pytest
+    from engine import loaders
+    dongguan, shenzhen = "东莞市云晴云佑电子实业有限公司", "深圳市云晴云佑科技贸易有限公司"
+    fba = make_fba_file(tmp_path / "fba.xlsx", [
+        ("A1", "SKU001", 2, "DEFECTIVE(存在瑕疵)", "2026-07-05", ""),
+        ("A2", "SKU002", 1, "DEFECTIVE(存在瑕疵)", "2026-07-06", "")])
+    dlm = make_dlm_file(tmp_path / "dlm.xlsx", [
+        ("SKU001", dongguan, "", 100, 2),      # 两家都在 DLM 里 → 每一层都不唯一（同 11 月真实数据）
+        ("SKU002", shenzhen, "", 50, 1)])
+    inbound = make_inbound_file(tmp_path / "inb.xlsx", [
+        ("2026-07-10", dongguan, "SKU001", 10, 70.0),
+        ("2026-03-01", shenzhen, "SKU002", 10, 60.0)])
+    insp = make_inspection_summary_file(tmp_path / "insp.xlsx", [("云晴", {7: (10, 1)})])
+    agree = make_agreements_csv(tmp_path / "agree.csv",
+                                [(dongguan, "是", "V4版"), (shenzhen, "是", "V3版")])
+    ref = ReferenceData(loaders.load_inspection(insp), loaders.load_agreements(agree))
+
+    data = pipeline.build_report_data(
+        "2026-07", loaders.load_fba(fba), [], loaders.load_dlm(dlm),
+        loaders.load_inbound(inbound), ref, fbm_uploaded=False)
+
+    by = {s.supplier: s for s in data.suppliers + data.low200}
+    assert by[dongguan].pass_rate == pytest.approx(0.9)
+    assert by[dongguan].coefficient == 0.8          # V4：90%≤合格率<95% → ×80%
+    assert by[shenzhen].pass_rate == pytest.approx(0.9)
+    assert by[shenzhen].coefficient == 0.5          # V3：90%≤合格率<95% → ×50%
+    assert "验货简称未匹配" not in {v.kind for v in data.validation}
+    note = [v for v in data.validation if v.kind == "验货简称对应多个主体"]
+    assert len(note) == 1 and note[0].detail.count("云晴云佑") == 2   # 两家都点名

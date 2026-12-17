@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import re
 from decimal import ROUND_HALF_UP, Decimal
 
 from engine.models import (AgreementInfo, DlmAgg, DlmRow, InboundRow,
@@ -82,18 +83,54 @@ def batch_matrix(batches: list[InspectionBatch]) -> dict[str, dict[str, tuple[in
     return out
 
 
+_ALIAS_SEP = re.compile(r"[（）()／/、,，;；\s]+")   # 复合简称的分隔符：「纳冠（川涌）」「优乐佳/平炜」
+_ADMIN_CHARS = "省市区县镇乡"                     # 简称常省掉的行政区划字：「政和安悦」→「政和县安悦…」
+
+
+def _alias_tokens(short: str) -> list[str]:
+    """复合简称拆成几段，每段单独去找全名。"""
+    return [t for t in _ALIAS_SEP.split(short) if t]
+
+
+def _refers_to(full: str, token: str) -> bool:
+    """简称的一段 token 是否指这家 full：整段包含在其中，或中间夹了个行政区划字。"""
+    if token in full:
+        return True
+    for k in range(2, len(token) - 1):             # 拆成两段，各至少 2 个字
+        if re.search(re.escape(token[:k]) + f"[{_ADMIN_CHARS}]" + re.escape(token[k:]), full):
+            return True
+    return False
+
+
+def _resolve_token(token: str, tiers) -> list[str]:
+    """简称的一段 → 全名列表。某层唯一命中 → 就是它；每层都不唯一 → 最窄那层的全部候选；
+    一层都没有 → []。"""
+    first_hits: list[str] = []
+    for tier in tiers:
+        cands = sorted(f for f in tier if _refers_to(f, token))
+        if len(cands) == 1:
+            return cands
+        if cands and not first_hits:
+            first_hits = cands
+    return first_hits
+
+
 def resolve_supplier_aliases(batches: list[InspectionBatch], full_names, prefer_sets) -> tuple:
     """汇总页的供应商是简称（如 云晴/蓓圣美）→ 映射为全名。
 
     prefer_sets：按业务优先级排列的候选全名集合列表（如 [入库供应商, DLM供应商, 协议表]），
     逐层找「包含简称的唯一全名」——先用最窄的层消歧（同名并存时，真正在交货的
     主体优先，如 东莞市云晴云佑电子 vs 已被替换的 深圳市云晴云佑科技）。
-    全部层级都无唯一匹配 → 未解决。返回 (新列表, 未解决简称列表)。
+    复合简称（纳冠（川涌）/ 优乐佳/平炜）拆段各找各的；每层都不唯一（云晴 同时像两家）时，
+    不再丢数据，而是各家都套用——登记进 grouped 供校验页提示。
+    返回 (新列表, 未解决简称列表, 多主体简称 {简称: [全名...]})。
     """
     fulls = [f.strip() for f in set(list(full_names) + [x for ps in prefer_sets for x in ps])
              if f and f.strip()]
     tiers = [[f.strip() for f in set(ps) if f and f.strip()] for ps in prefer_sets]
-    resolved, pending = {}, []
+    resolved: dict[str, list[str]] = {}
+    grouped: dict[str, list[str]] = {}
+    pending = []
     out = []
     for b in batches:
         s = b.supplier.strip()
@@ -101,21 +138,19 @@ def resolve_supplier_aliases(batches: list[InspectionBatch], full_names, prefer_
             out.append(b)
             continue
         if s not in resolved and s not in pending:
-            hit = ""
-            for tier in tiers:
-                cands = [f for f in tier if s in f]
-                if len(cands) == 1:
-                    hit = cands[0]
-                    break
-            if hit:
-                resolved[s] = hit
+            targets: list[str] = []
+            for token in _alias_tokens(s) or [s]:
+                targets += [f for f in _resolve_token(token, tiers) if f not in targets]
+            targets = sorted(targets)
+            if targets:
+                resolved[s] = targets
+                if len(targets) > 1:
+                    grouped[s] = targets
             else:
                 pending.append(s)
-        if s in resolved:
-            out.append(InspectionBatch(resolved[s], b.month, b.result, b.count))
-        else:
-            out.append(b)
-    return out, pending
+        for f in resolved.get(s, [s]):
+            out.append(InspectionBatch(f, b.month, b.result, b.count))
+    return out, pending, grouped
 
 
 def lookup_agreement(agreements, supplier: str) -> AgreementInfo | None:

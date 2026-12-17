@@ -84,6 +84,67 @@ def test_batch_pass_rate_and_no_records():
     assert rules.batch_pass_rate(batches, "乙", "2026-07") is None
 
 
+# ---- 简称 → 全名（wiki 验货汇总页的供应商写的是简称）----
+def _b(short, ok=9, fail=1, month="2026-11"):
+    return [m.InspectionBatch(short, month, "合格", ok), m.InspectionBatch(short, month, "不合格", fail)]
+
+
+def _targets(batches):
+    return sorted({b.supplier for b in batches})
+
+
+DONGGUAN_YUNQING = "东莞市云晴云佑电子实业有限公司"
+SHENZHEN_YUNQING = "深圳市云晴云佑科技贸易有限公司"
+
+
+def test_alias_unique_containment_wins_in_narrowest_tier():
+    """既有口径（回归保护）：简称在某层只包含于唯一全名 → 命中；
+    窄层不唯一时，宽层的唯一命中优先（真正在交货的主体优先）。"""
+    beishengmei = "宁波蓓圣美塑业有限公司"
+    inbound, dlm = {DONGGUAN_YUNQING, SHENZHEN_YUNQING, beishengmei}, {DONGGUAN_YUNQING}
+    out, unresolved, grouped = rules.resolve_supplier_aliases(
+        _b("蓓圣美") + _b("云晴"), set(), [inbound, dlm, set()])
+    assert _targets([b for b in out if b.supplier == beishengmei]) == [beishengmei]
+    assert _targets(out) == sorted([DONGGUAN_YUNQING, beishengmei])   # 云晴 → 优先 DLM 里那家
+    assert unresolved == [] and grouped == {}
+
+
+def test_alias_compound_short_name_matches_each_part():
+    """真实简称「纳冠（川涌）」「优乐佳/平炜」：括号/斜杠隔开的复合简称，拆开逐段找全名。"""
+    chuanyong = "义乌市川涌日用品有限公司"
+    out, unresolved, _ = rules.resolve_supplier_aliases(
+        _b("纳冠（川涌）", ok=9, fail=4), {chuanyong}, [{chuanyong}, set(), set()])
+    assert _targets(out) == [chuanyong] and unresolved == []
+
+    youlejia, pingwei = "合肥优乐佳聚科技有限公司", "安徽平炜包装有限公司"
+    out, unresolved, grouped = rules.resolve_supplier_aliases(
+        _b("优乐佳/平炜", ok=14, fail=0), {youlejia, pingwei}, [{youlejia, pingwei}, set(), set()])
+    assert _targets(out) == sorted([youlejia, pingwei]) and unresolved == []
+    assert grouped == {"优乐佳/平炜": sorted([youlejia, pingwei])}
+
+
+def test_alias_short_name_that_drops_admin_division_word():
+    """真实简称「政和安悦」→「政和县安悦工贸有限公司」：简称省掉了行政区划字「县」。"""
+    anyue = "政和县安悦工贸有限公司"
+    out, unresolved, _ = rules.resolve_supplier_aliases(
+        _b("政和安悦", ok=2, fail=2), {anyue}, [{anyue}, set(), set()])
+    assert _targets(out) == [anyue] and unresolved == []
+
+
+def test_alias_ambiguous_short_name_applies_to_every_candidate():
+    """真实事故（2026-11）：「云晴」同时像两家、每一层都不唯一 → 旧逻辑直接放弃，
+    两家都被当成「本月无验货」系数 0。新口径：两家各套同一合格率，并登记为多主体。"""
+    tiers = [{DONGGUAN_YUNQING, SHENZHEN_YUNQING}] * 3
+    out, unresolved, grouped = rules.resolve_supplier_aliases(
+        _b("云晴", ok=217, fail=9), set(), tiers)
+    assert _targets(out) == sorted([DONGGUAN_YUNQING, SHENZHEN_YUNQING])
+    for name in (DONGGUAN_YUNQING, SHENZHEN_YUNQING):
+        assert {(b.result, b.count) for b in out if b.supplier == name} == {
+            ("合格", 217), ("不合格", 9)}
+    assert unresolved == []
+    assert grouped == {"云晴": sorted([DONGGUAN_YUNQING, SHENZHEN_YUNQING])}
+
+
 def test_agreement_label_variants():
     ags = [m.AgreementInfo("甲", True, "V3版"), m.AgreementInfo("乙", False, ""),
            m.AgreementInfo("丙", True, ""), m.AgreementInfo("丁", True, "是")]
